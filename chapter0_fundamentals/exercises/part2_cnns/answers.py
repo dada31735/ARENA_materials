@@ -536,3 +536,172 @@ class AveragePool(nn.Module):
 
 
 tests.test_averagepool(AveragePool)
+
+# %% NOTE: all code bellow was done after the first session in a more slow thorough way
+# to help fill in the gaps I felt.
+
+# lets forget pytorch and specific implementation for a second
+# and lets explain a linear layer by first zooming in on one neuron
+# the neuron takes some numbers in, multiplies them by their weight,
+# adds them up and then adds the bias.
+
+# output = x1*w1 + x2*w2 + x3*w3 + b
+# example in code
+import torch as t
+
+x = t.tensor([1.0, 2.0, 3.0])
+w = t.tensor([0.5, -1.0, 2.0])
+b = 0.1
+
+print(x * w)  # past activations times weight (elementwise)
+print((x * w).sum() + b)  # summed and bias addeda
+
+# now lets have two neurons each will have its own set of
+# weights for the past layer's neurons
+W = t.tensor([[0.5, -1.0, 2.0], [1.0, 0.0, -1.0]])
+b = t.tensor([0.1, -0.5])
+
+print(x * W)  # past activations times weight (elementwise)
+print((x * W).sum(dim=1) + b)
+# dim says which dimension dissappears
+# dim 0 is of size rows
+# dim 1 is of size columns
+
+# example with dim
+# M = t.tensor([[1, 2, 3], [4, 5, 6]])
+# M.sum(dim=0)	adds down, across the rows: 1+4, 2+5, 3+6	[5, 7, 9]
+# M.sum(dim=1)	adds across, along each row: 1+2+3, 4+5+6	[6, 15]
+
+# notice how here what we did was essentiaally just matrix multiplication
+# (multiply elementwise and sum each column)
+# thus we can introduce @
+# remember weight has format 2 by 3 and x has format 1 by 3
+print(W @ x + b)
+
+
+# %%
+# X	(batch, in_features)	each row is the previous layer's activations for one example
+# W	(out_features, in_features)	each row is the weights of one neuron in the new layer, and each column corresponds to one neuron in the previous layer
+# b	(out_features,)	one bias per neuron in the new layer
+# X @ W.T + b	(batch, out_features)	each row is the new layer's activations for one example
+
+# we use batches here thats why x has many rows think of it as multiple executions
+# of the same neural network
+# its only for training and the idea is after how many inputs do we adjust the weights
+X = t.randn(4, 3)  # of size 4x3 4 rows 3 columns
+out = X @ W.T + b  # .T is transpose so because W is of size 2x3 we need to transpose it
+print(out.shape)
+print(out[0])
+print(W @ X[0] + b)
+
+
+# %%
+class Linear(t.nn.Module):
+    def __init__(self, in_features, out_features, bias=True):
+        super().__init__()
+        self.in_features = in_features
+        self.out_features = out_features
+        self.weight = t.nn.Parameter(t.randn(out_features, in_features))
+
+        if bias:
+            self.bias = t.nn.Parameter(
+                t.randn(
+                    out_features,
+                )
+            )
+        else:
+            self.bias = None
+
+    def forward(self, x):
+        if self.bias is not None:
+            return x @ self.weight.T + self.bias
+        else:
+            return x @ self.weight.T
+
+
+layer = Linear(3, 2)
+print(layer(t.randn(4, 3)).shape)  # should be (4, 2)
+
+layer = Linear(3, 2)
+print(len(list(layer.parameters())))
+print(layer.weight.requires_grad)
+print(layer(t.randn(4, 3)))  # when you run this youll see grad_fn=<AddBackward0>
+# that records which operation produced this output
+
+# %%
+import torch as t
+import torch.nn as nn
+
+layer1 = nn.Linear(3, 4)
+layer2 = nn.Linear(4, 2)
+reluLayer = nn.ReLU()
+
+inputT = t.randn(5, 3)
+print(layer2(reluLayer(layer1(inputT))))
+hidden = layer1(inputT)
+activated = reluLayer(hidden)
+
+print(hidden)
+print(activated)
+# %% Flatten
+
+# flatten = nn.Flatten()
+# images = t.randn(5, 28, 28)
+
+# flat_images = flatten(images)
+# print(flat_images.shape)  # (5, 784)
+
+images = t.randn(8, 3, 32, 32)
+
+flatten = nn.Flatten(start_dim=2)  # start_dim tells us which dimensions to keep
+# so here we keep the channels
+print(flatten(images))
+
+# SOFTMAX
+# softmax is another activation function that squashes all the logits to be probabilities
+# it considers all outputs together so they all sum to exactly 1
+# if we take the example of an MLP guessing whether an image has
+# - a ball
+# - a dog
+# - a car
+# with softmax we will get which one is the most prominent / if it had to guess
+# its an image of what which would it guess
+# with sigmoid we would get the confidence it has that each of those is present
+# thats the difference
+
+
+# %%
+# ResNets
+import torch as t
+import torch.nn as nn
+
+
+class ResidualBlock(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.layers = nn.Sequential(nn.Linear(4, 4), nn.ReLU(), nn.Linear(4, 4))
+
+    def forward(self, x):
+        convoluted = self.layers(x)
+        skip = x
+        return skip + convoluted
+
+
+# Residual networks introduce "skips" short connections allowing the network
+# to bypass convolutions. So if from one layer to another the activation is already good and
+# doesnt need to change in a regular network we're forcing the network to learn
+# f(x) such that f(x)=x in this case but worth something else in others
+# while with a skipe we get y = x+f(x) and here all the network needs to learn is
+# that in this situation f(x)=0. The skips also help the network reach deeper
+# during back propagation
+
+
+# TLDR OF THIS RESTUDY
+
+# - CNNs learn features from images.
+# - ResNets allow information to flow through many layers using residual
+#     connections.
+# - Transformers also use residual connections, but their representations are
+#     vectors associated with tokens.
+# - Mechanistic interpretability often studies what information is represented
+#     in those vectors and how individual components modify them.
