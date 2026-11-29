@@ -177,7 +177,7 @@ class LayerNorm(nn.Module):
     ) -> Float[Tensor, "batch posn d_model"]:
         mean = residual.mean(dim=-1, keepdim=True)
         var = residual.var(dim=-1, keepdim=True, correction=0)
-        a = (residual - mean) / np.sqrt(var + self.cfg.layer_norm_eps) * self.w + self.b
+        a = (residual - mean) / (var + self.cfg.layer_norm_eps) ** 0.5 * self.w + self.b
         # print(self.w)
         # print(self.b)
         return a.to(solutions.device)
@@ -373,3 +373,126 @@ tests.rand_float_test(Attention, [2, 4, 768])
 tests.load_gpt2_test(
     Attention, reference_gpt2.blocks[0].attn, reference_gpt2.blocks[0].ln1(cache["resid_pre", 0])
 )
+
+
+# %%
+class MLP(nn.Module):
+    def __init__(self, cfg: Config):
+        super().__init__()
+        self.cfg = cfg
+        self.W_in = nn.Parameter(t.empty((cfg.d_model, cfg.d_mlp)))
+        self.W_out = nn.Parameter(t.empty((cfg.d_mlp, cfg.d_model)))
+        self.b_in = nn.Parameter(t.zeros((cfg.d_mlp)))
+        self.b_out = nn.Parameter(t.zeros((cfg.d_model)))
+        nn.init.normal_(self.W_in, std=self.cfg.init_range)
+        nn.init.normal_(self.W_out, std=self.cfg.init_range)
+
+    def forward(
+        self, normalized_resid_mid: Float[Tensor, "batch posn d_model"]
+    ) -> Float[Tensor, "batch posn d_model"]:
+        mid = (
+            einops.einsum(
+                normalized_resid_mid,
+                self.W_in,
+                "batch posn d_model, d_model d_mlp -> batch posn d_mlp",
+            )
+            + self.b_in
+        )
+        mid = gelu_new(mid)
+
+        mid = (
+            einops.einsum(
+                mid,
+                self.W_out,
+                "batch posn d_mlp, d_mlp d_model -> batch posn d_model",
+            )
+            + self.b_out
+        )
+        return mid
+
+
+tests.rand_float_test(MLP, [2, 4, 768])
+# ln2's output, not cache["normalized", 0, "ln2"], which is before `* w + b` since TransformerLens 3:
+# https://github.com/TransformerLensOrg/TransformerLens/pull/770
+tests.load_gpt2_test(
+    MLP, reference_gpt2.blocks[0].mlp, reference_gpt2.blocks[0].ln2(cache["resid_mid", 0])
+)
+
+
+# %%
+class TransformerBlock(nn.Module):
+    def __init__(self, cfg: Config):
+        super().__init__()
+        self.cfg = cfg
+        self.ln1 = LayerNorm(cfg)
+        self.attn = Attention(cfg)
+        self.ln2 = LayerNorm(cfg)
+        self.mlp = MLP(cfg)
+
+    def forward(
+        self, resid_pre: Float[Tensor, "batch position d_model"]
+    ) -> Float[Tensor, "batch position d_model"]:
+        resid = resid_pre + self.attn(self.ln1(resid_pre))
+        print(resid.shape)
+        resid = resid + self.mlp(self.ln2(resid))
+        print(resid.shape)
+        return resid
+
+
+tests.rand_float_test(TransformerBlock, [2, 4, 768])
+tests.load_gpt2_test(TransformerBlock, reference_gpt2.blocks[0], cache["resid_pre", 0])
+
+
+# %%
+class Unembed(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.W_U = nn.Parameter(t.empty((cfg.d_model, cfg.d_vocab)))
+        nn.init.normal_(self.W_U, std=self.cfg.init_range)
+        self.b_U = nn.Parameter(t.zeros((cfg.d_vocab)), requires_grad=False)
+
+    def forward(
+        self, normalized_resid_final: Float[Tensor, "batch position d_model"]
+    ) -> Float[Tensor, "batch position d_vocab"]:
+        return (
+            einops.einsum(
+                normalized_resid_final,
+                self.W_U,
+                "batch position d_model, d_model d_vocab -> batch position d_vocab",
+            )
+            + self.b_U
+        )
+
+
+tests.test_unembed(Unembed)
+tests.rand_float_test(Unembed, [2, 4, 768])
+# ln_final's output, not cache["ln_final.hook_normalized"], which is before `* w + b` since TransformerLens 3:
+# https://github.com/TransformerLensOrg/TransformerLens/pull/770
+tests.load_gpt2_test(
+    Unembed, reference_gpt2.unembed, reference_gpt2.ln_final(cache["resid_post", 11])
+)
+
+
+# %%
+class DemoTransformer(nn.Module):
+    def __init__(self, cfg: Config):
+        super().__init__()
+        self.cfg = cfg
+        self.embed = Embed(cfg)
+        self.pos_embed = PosEmbed(cfg)
+        self.blocks = nn.ModuleList([TransformerBlock(cfg) for _ in range(cfg.n_layers)])
+        self.ln_final = LayerNorm(cfg)
+        self.unembed = Unembed(cfg)
+
+    def forward(
+        self, tokens: Int[Tensor, "batch position"]
+    ) -> Float[Tensor, "batch position d_vocab"]:
+        embedded = self.embed(tokens)
+        pos_embedded = self.pos_embed(tokens)
+        summed = embedded + pos_embedded
+        return self.unembed(self.ln_final(self.blocks(summed)))
+
+
+tests.rand_int_test(DemoTransformer, [2, 4])
+tests.load_gpt2_test(DemoTransformer, reference_gpt2, tokens)
